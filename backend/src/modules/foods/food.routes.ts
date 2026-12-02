@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { foodController } from './food.controller';
 import { protect } from '../../shared/middleware/auth.middleware';
 import { authorize } from '../../shared/middleware/rbac.middleware';
-import { uploadMiddleware } from '../../shared/middleware/upload.middleware';
+import { uploadSingle } from '../../shared/middleware/upload.middleware';
 import { generalLimiter } from '../../shared/middleware/rateLimiter';
 import { UserRole } from '@yene/shared';
 
@@ -10,8 +10,10 @@ const router = Router();
 
 // ─── Public Routes ────────────────────────────────────────────────────────────
 router.get('/', generalLimiter, foodController.getFoods);
-router.get('/:id', generalLimiter, foodController.getFoodById);
+
 router.get('/restaurant/:restaurantId/menu', generalLimiter, foodController.getRestaurantMenu);
+
+router.get('/:id', generalLimiter, foodController.getFoodById);
 
 // ─── Restaurant Owner Routes ──────────────────────────────────────────────────
 router.post(
@@ -32,7 +34,7 @@ router.post(
   '/:id/image',
   protect,
   authorize(UserRole.RESTAURANT_OWNER, UserRole.ADMIN),
-  uploadMiddleware.single('image'),
+  uploadSingle('image'),
   foodController.uploadFoodImage,
 );
 
