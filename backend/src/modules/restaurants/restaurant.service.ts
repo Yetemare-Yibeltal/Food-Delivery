@@ -6,12 +6,9 @@ import {
   ConflictError,
 } from '../../shared/errors/AppError';
 import { logInfo, logError } from '../../config/logger';
-import {
-  uploadRestaurantLogo,
-  uploadRestaurantCover,
-  deleteImage,
-} from '../../config/cloudinary';
-import { ERROR_MESSAGES, SUCCESS_MESSAGES, UserRole } from '@yene/shared';
+import { uploadRestaurantLogo, uploadRestaurantCover, deleteFile } from '../../config/cloudinary';
+import { ERROR_MESSAGES, UserRole } from '@yene/shared';
+import type { Types } from 'mongoose';
 import type { IRestaurantDocument } from './restaurant.schema';
 import type {
   CreateRestaurantDTO,
@@ -23,14 +20,19 @@ import type {
   VerifyRestaurantDTO,
 } from './restaurant.dto';
 
+// ─── Normalize Cloudinary Upload Result ───────────────────────────────────────
+const extractUpload = (result: unknown): { url: string; publicId: string } => {
+  const r = result as Record<string, string | undefined>;
+  return {
+    url: r['secure_url'] ?? r['url'] ?? '',
+    publicId: r['public_id'] ?? r['publicId'] ?? '',
+  };
+};
+
 // ─── Restaurant Service ───────────────────────────────────────────────────────
 export class RestaurantService {
   // ─── Create Restaurant ─────────────────────────────────────────────────────
-  async createRestaurant(
-    ownerId: string,
-    data: CreateRestaurantDTO,
-  ): Promise<IRestaurantDocument> {
-    // Check if owner already has a restaurant
+  async createRestaurant(ownerId: string, data: CreateRestaurantDTO): Promise<IRestaurantDocument> {
     const existing = await restaurantRepository.findByOwner(ownerId);
     if (existing) {
       throw new ConflictError(
@@ -40,7 +42,7 @@ export class RestaurantService {
 
     const restaurant = await restaurantRepository.create({
       ...data,
-      owner: ownerId as unknown as import('mongoose').Types.ObjectId,
+      owner: ownerId as unknown as Types.ObjectId,
       location: {
         address: data.location.address,
         city: data.location.city,
@@ -51,7 +53,7 @@ export class RestaurantService {
           coordinates: [data.location.coordinates.lng, data.location.coordinates.lat],
         },
       },
-    });
+    } as unknown as Partial<IRestaurantDocument>);
 
     logInfo('Restaurant created', { restaurantId: restaurant._id, ownerId });
 
@@ -61,27 +63,21 @@ export class RestaurantService {
   // ─── Get Restaurant by ID ──────────────────────────────────────────────────
   async getRestaurantById(id: string): Promise<IRestaurantDocument> {
     const restaurant = await restaurantRepository.findById(id);
-    if (!restaurant) {
-      throw new NotFoundError('Restaurant');
-    }
+    if (!restaurant) throw new NotFoundError('Restaurant');
     return restaurant;
   }
 
   // ─── Get Restaurant by Slug ────────────────────────────────────────────────
   async getRestaurantBySlug(slug: string): Promise<IRestaurantDocument> {
     const restaurant = await restaurantRepository.findBySlug(slug);
-    if (!restaurant) {
-      throw new NotFoundError('Restaurant');
-    }
+    if (!restaurant) throw new NotFoundError('Restaurant');
     return restaurant;
   }
 
   // ─── Get My Restaurant ─────────────────────────────────────────────────────
   async getMyRestaurant(ownerId: string): Promise<IRestaurantDocument> {
     const restaurant = await restaurantRepository.findByOwner(ownerId);
-    if (!restaurant) {
-      throw new NotFoundError('Restaurant');
-    }
+    if (!restaurant) throw new NotFoundError('Restaurant');
     return restaurant;
   }
 
@@ -97,9 +93,7 @@ export class RestaurantService {
     const page = filters.page ?? 1;
     const limit = filters.limit ?? 12;
 
-    const { restaurants, total } =
-      await restaurantRepository.findMany(filters);
-
+    const { restaurants, total } = await restaurantRepository.findMany(filters);
     const totalPages = Math.ceil(total / limit);
 
     return {
@@ -113,10 +107,7 @@ export class RestaurantService {
   }
 
   // ─── Get Featured Restaurants ──────────────────────────────────────────────
-  async getFeaturedRestaurants(
-    city?: string,
-    limit = 6,
-  ): Promise<IRestaurantDocument[]> {
+  async getFeaturedRestaurants(city?: string, limit = 6): Promise<IRestaurantDocument[]> {
     return restaurantRepository.findFeatured(city, limit);
   }
 
@@ -138,42 +129,33 @@ export class RestaurantService {
     data: UpdateRestaurantDTO,
   ): Promise<IRestaurantDocument> {
     const restaurant = await restaurantRepository.findById(restaurantId);
-    if (!restaurant) {
-      throw new NotFoundError('Restaurant');
-    }
+    if (!restaurant) throw new NotFoundError('Restaurant');
 
-    // Only owner or admin can update
-    if (
-      restaurant.owner.toString() !== ownerId &&
-      userRole !== UserRole.ADMIN
-    ) {
+    if (this.getOwnerId(restaurant) !== ownerId && userRole !== UserRole.ADMIN) {
       throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
     }
 
     const updateData: Record<string, unknown> = {};
-    if (data.name) updateData.name = data.name;
-    if (data.nameAm) updateData.nameAm = data.nameAm;
-    if (data.description) updateData.description = data.description;
-    if (data.descriptionAm) updateData.descriptionAm = data.descriptionAm;
-    if (data.cuisineTypes) updateData.cuisineTypes = data.cuisineTypes;
-    if (data.phone) updateData.phone = data.phone;
-    if (data.email) updateData.email = data.email;
-    if (data.website) updateData.website = data.website;
-    if (data.priceRange) updateData.priceRange = data.priceRange;
-    if (data.tags) updateData.tags = data.tags;
+    if (data.name) updateData['name'] = data.name;
+    if (data.nameAm) updateData['nameAm'] = data.nameAm;
+    if (data.description) updateData['description'] = data.description;
+    if (data.descriptionAm) updateData['descriptionAm'] = data.descriptionAm;
+    if (data.cuisineTypes) updateData['cuisineTypes'] = data.cuisineTypes;
+    if (data.phone) updateData['phone'] = data.phone;
+    if (data.email) updateData['email'] = data.email;
+    if (data.website) updateData['website'] = data.website;
+    if (data.priceRange) updateData['priceRange'] = data.priceRange;
+    if (data.tags) updateData['tags'] = data.tags;
 
     if (data.location) {
-      updateData.location = {
+      updateData['location'] = {
         address: data.location.address,
         city: data.location.city,
         subCity: data.location.subCity,
         woreda: data.location.woreda,
         coordinates: {
           type: 'Point',
-          coordinates: [
-            data.location.coordinates.lng,
-            data.location.coordinates.lat,
-          ],
+          coordinates: [data.location.coordinates.lng, data.location.coordinates.lat],
         },
       };
     }
@@ -181,7 +163,6 @@ export class RestaurantService {
     const updated = await restaurantRepository.update(restaurantId, {
       $set: updateData,
     });
-
     if (!updated) throw new NotFoundError('Restaurant');
 
     logInfo('Restaurant updated', { restaurantId, ownerId });
@@ -195,24 +176,16 @@ export class RestaurantService {
     ownerId: string,
     data: UpdateWorkingHoursDTO,
   ): Promise<IRestaurantDocument> {
-    const restaurant = await restaurantRepository.findById(restaurantId);
-    if (!restaurant) throw new NotFoundError('Restaurant');
-
-    if (restaurant.owner.toString() !== ownerId) {
-      throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
-    }
+    await this.assertOwner(restaurantId, ownerId);
 
     const updateData: Record<string, unknown> = {};
     for (const [day, hours] of Object.entries(data)) {
-      if (hours) {
-        updateData[`workingHours.${day}`] = hours;
-      }
+      if (hours) updateData[`workingHours.${day}`] = hours;
     }
 
     const updated = await restaurantRepository.update(restaurantId, {
       $set: updateData,
     });
-
     if (!updated) throw new NotFoundError('Restaurant');
 
     return updated;
@@ -224,24 +197,16 @@ export class RestaurantService {
     ownerId: string,
     data: UpdateDeliverySettingsDTO,
   ): Promise<IRestaurantDocument> {
-    const restaurant = await restaurantRepository.findById(restaurantId);
-    if (!restaurant) throw new NotFoundError('Restaurant');
-
-    if (restaurant.owner.toString() !== ownerId) {
-      throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
-    }
+    await this.assertOwner(restaurantId, ownerId);
 
     const updateData: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(data)) {
-      if (value !== undefined) {
-        updateData[`deliverySettings.${key}`] = value;
-      }
+      if (value !== undefined) updateData[`deliverySettings.${key}`] = value;
     }
 
     const updated = await restaurantRepository.update(restaurantId, {
       $set: updateData,
     });
-
     if (!updated) throw new NotFoundError('Restaurant');
 
     return updated;
@@ -253,17 +218,11 @@ export class RestaurantService {
     ownerId: string,
     data: UpdateBankAccountDTO,
   ): Promise<IRestaurantDocument> {
-    const restaurant = await restaurantRepository.findById(restaurantId);
-    if (!restaurant) throw new NotFoundError('Restaurant');
-
-    if (restaurant.owner.toString() !== ownerId) {
-      throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
-    }
+    await this.assertOwner(restaurantId, ownerId);
 
     const updated = await restaurantRepository.update(restaurantId, {
       $set: { bankAccount: data },
     });
-
     if (!updated) throw new NotFoundError('Restaurant');
 
     return updated;
@@ -275,24 +234,13 @@ export class RestaurantService {
     ownerId: string,
     isOpen: boolean,
   ): Promise<IRestaurantDocument> {
-    const restaurant = await restaurantRepository.findById(restaurantId);
-    if (!restaurant) throw new NotFoundError('Restaurant');
-
-    if (restaurant.owner.toString() !== ownerId) {
-      throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
-    }
+    const restaurant = await this.assertOwner(restaurantId, ownerId);
 
     if (!restaurant.isVerified) {
-      throw new BadRequestError(
-        'Restaurant must be verified before it can open.',
-      );
+      throw new BadRequestError('Restaurant must be verified before it can open.');
     }
 
-    const updated = await restaurantRepository.toggleOpenStatus(
-      restaurantId,
-      isOpen,
-    );
-
+    const updated = await restaurantRepository.toggleOpenStatus(restaurantId, isOpen);
     if (!updated) throw new NotFoundError('Restaurant');
 
     logInfo(`Restaurant ${isOpen ? 'opened' : 'closed'}`, { restaurantId });
@@ -306,32 +254,27 @@ export class RestaurantService {
     ownerId: string,
     file: Express.Multer.File,
   ): Promise<IRestaurantDocument> {
-    const restaurant = await restaurantRepository.findById(restaurantId);
-    if (!restaurant) throw new NotFoundError('Restaurant');
+    const restaurant = await this.assertOwner(restaurantId, ownerId);
 
-    if (restaurant.owner.toString() !== ownerId) {
-      throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
+    if (!file.buffer) {
+      throw new BadRequestError(
+        'Uploaded file has no data. Upload middleware must use memory storage.',
+      );
     }
 
-    // Delete old logo
     if (restaurant.logoPublicId) {
       try {
-        await deleteImage(restaurant.logoPublicId);
+        await deleteFile(restaurant.logoPublicId);
       } catch (e) {
         logError('Failed to delete old logo', e);
       }
     }
 
-    // Upload new logo
-    const result = await uploadRestaurantLogo(file.path, restaurantId);
+    const { url, publicId } = extractUpload(await uploadRestaurantLogo(file.buffer, restaurantId));
 
     const updated = await restaurantRepository.update(restaurantId, {
-      $set: {
-        logo: result.secure_url,
-        logoPublicId: result.public_id,
-      },
+      $set: { logo: url, logoPublicId: publicId },
     });
-
     if (!updated) throw new NotFoundError('Restaurant');
 
     return updated;
@@ -343,54 +286,41 @@ export class RestaurantService {
     ownerId: string,
     file: Express.Multer.File,
   ): Promise<IRestaurantDocument> {
-    const restaurant = await restaurantRepository.findById(restaurantId);
-    if (!restaurant) throw new NotFoundError('Restaurant');
+    const restaurant = await this.assertOwner(restaurantId, ownerId);
 
-    if (restaurant.owner.toString() !== ownerId) {
-      throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
+    if (!file.buffer) {
+      throw new BadRequestError(
+        'Uploaded file has no data. Upload middleware must use memory storage.',
+      );
     }
 
-    // Delete old cover
     if (restaurant.coverImagePublicId) {
       try {
-        await deleteImage(restaurant.coverImagePublicId);
+        await deleteFile(restaurant.coverImagePublicId);
       } catch (e) {
         logError('Failed to delete old cover', e);
       }
     }
 
-    // Upload new cover
-    const result = await uploadRestaurantCover(file.path, restaurantId);
+    const { url, publicId } = extractUpload(await uploadRestaurantCover(file.buffer, restaurantId));
 
     const updated = await restaurantRepository.update(restaurantId, {
-      $set: {
-        coverImage: result.secure_url,
-        coverImagePublicId: result.public_id,
-      },
+      $set: { coverImage: url, coverImagePublicId: publicId },
     });
-
     if (!updated) throw new NotFoundError('Restaurant');
 
     return updated;
   }
 
   // ─── Verify Restaurant (Admin) ─────────────────────────────────────────────
-  async verifyRestaurant(
-    adminId: string,
-    data: VerifyRestaurantDTO,
-  ): Promise<IRestaurantDocument> {
-    const restaurant = await restaurantRepository.findById(
-      data.restaurantId,
-    );
+  async verifyRestaurant(adminId: string, data: VerifyRestaurantDTO): Promise<IRestaurantDocument> {
+    const restaurant = await restaurantRepository.findById(data.restaurantId);
     if (!restaurant) throw new NotFoundError('Restaurant');
 
     let updated: IRestaurantDocument | null;
 
     if (data.action === 'approve') {
-      updated = await restaurantRepository.verify(
-        data.restaurantId,
-        adminId,
-      );
+      updated = await restaurantRepository.verify(data.restaurantId, adminId);
       logInfo('Restaurant approved', {
         restaurantId: data.restaurantId,
         adminId,
@@ -399,10 +329,7 @@ export class RestaurantService {
       if (!data.reason) {
         throw new BadRequestError('Rejection reason is required.');
       }
-      updated = await restaurantRepository.reject(
-        data.restaurantId,
-        data.reason,
-      );
+      updated = await restaurantRepository.reject(data.restaurantId, data.reason);
       logInfo('Restaurant rejected', {
         restaurantId: data.restaurantId,
         adminId,
@@ -416,18 +343,11 @@ export class RestaurantService {
   }
 
   // ─── Delete Restaurant ─────────────────────────────────────────────────────
-  async deleteRestaurant(
-    restaurantId: string,
-    ownerId: string,
-    userRole: string,
-  ): Promise<void> {
+  async deleteRestaurant(restaurantId: string, ownerId: string, userRole: string): Promise<void> {
     const restaurant = await restaurantRepository.findById(restaurantId);
     if (!restaurant) throw new NotFoundError('Restaurant');
 
-    if (
-      restaurant.owner.toString() !== ownerId &&
-      userRole !== UserRole.ADMIN
-    ) {
+    if (this.getOwnerId(restaurant) !== ownerId && userRole !== UserRole.ADMIN) {
       throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
     }
 
@@ -457,6 +377,27 @@ export class RestaurantService {
       isOpen: restaurant.isOpen,
       status: restaurant.status,
     };
+  }
+
+  // ─── Helpers ───────────────────────────────────────────────────────────────
+  // The repository populates `owner`, so it can be a document or an ObjectId.
+  private getOwnerId(restaurant: IRestaurantDocument): string {
+    const owner = restaurant.owner as unknown as { _id?: Types.ObjectId } | Types.ObjectId;
+    if (owner && typeof owner === 'object' && '_id' in owner && owner._id) {
+      return owner._id.toString();
+    }
+    return String(owner);
+  }
+
+  private async assertOwner(restaurantId: string, ownerId: string): Promise<IRestaurantDocument> {
+    const restaurant = await restaurantRepository.findById(restaurantId);
+    if (!restaurant) throw new NotFoundError('Restaurant');
+
+    if (this.getOwnerId(restaurant) !== ownerId) {
+      throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
+    }
+
+    return restaurant;
   }
 }
 
