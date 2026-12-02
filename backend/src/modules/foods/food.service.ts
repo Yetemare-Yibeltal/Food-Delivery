@@ -1,11 +1,31 @@
 import { foodRepository } from './food.repository';
 import { BadRequestError, NotFoundError, ForbiddenError } from '../../shared/errors/AppError';
 import { logInfo, logError } from '../../config/logger';
-import { uploadFoodImage, deleteImage } from '../../config/cloudinary';
+import { uploadFoodImage as uploadFoodImageToCloud, deleteFile } from '../../config/cloudinary';
 import { ERROR_MESSAGES, UserRole } from '@yene/shared';
 import { restaurantRepository } from '../restaurants/restaurant.repository';
+import type { Types } from 'mongoose';
 import type { IFoodDocument } from './food.schema';
+import type { IRestaurantDocument } from '../restaurants/restaurant.schema';
 import type { CreateFoodDTO, UpdateFoodDTO, FoodFilterDTO } from './food.dto';
+
+// ─── Normalize Cloudinary Upload Result ───────────────────────────────────────
+const extractUpload = (result: unknown): { url: string; publicId: string } => {
+  const r = result as Record<string, string | undefined>;
+  return {
+    url: r['secure_url'] ?? r['url'] ?? '',
+    publicId: r['public_id'] ?? r['publicId'] ?? '',
+  };
+};
+
+// ─── Resolve id from populated or raw reference ───────────────────────────────
+const refId = (ref: unknown): string => {
+  if (ref && typeof ref === 'object' && '_id' in ref) {
+    const id = (ref as { _id?: Types.ObjectId })._id;
+    if (id) return id.toString();
+  }
+  return String(ref);
+};
 
 // ─── Food Service ─────────────────────────────────────────────────────────────
 export class FoodService {
@@ -18,15 +38,15 @@ export class FoodService {
     const restaurant = await restaurantRepository.findById(restaurantId);
     if (!restaurant) throw new NotFoundError('Restaurant');
 
-    if (restaurant.owner.toString() !== ownerId) {
+    if (refId(restaurant.owner) !== ownerId) {
       throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
     }
 
     const food = await foodRepository.create({
       ...data,
-      restaurant: restaurantId as unknown as import('mongoose').Types.ObjectId,
-      category: data.category as unknown as import('mongoose').Types.ObjectId,
-    });
+      restaurant: restaurantId as unknown as Types.ObjectId,
+      category: data.category as unknown as Types.ObjectId,
+    } as unknown as Partial<IFoodDocument>);
 
     logInfo('Food item created', { foodId: food._id, restaurantId });
 
@@ -79,20 +99,16 @@ export class FoodService {
     userRole: string,
     data: UpdateFoodDTO,
   ): Promise<IFoodDocument> {
-    const food = await foodRepository.findById(foodId);
-    if (!food) throw new NotFoundError('Food item');
+    const { food, restaurant } = await this.loadFoodWithRestaurant(foodId);
 
-    const restaurant = await restaurantRepository.findById(food.restaurant.toString());
-    if (!restaurant) throw new NotFoundError('Restaurant');
-
-    if (restaurant.owner.toString() !== ownerId && userRole !== UserRole.ADMIN) {
+    if (refId(restaurant.owner) !== ownerId && userRole !== UserRole.ADMIN) {
       throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
     }
 
     const updated = await foodRepository.update(foodId, { $set: data });
     if (!updated) throw new NotFoundError('Food item');
 
-    logInfo('Food item updated', { foodId, ownerId });
+    logInfo('Food item updated', { foodId: food._id, ownerId });
 
     return updated;
   }
@@ -103,33 +119,31 @@ export class FoodService {
     ownerId: string,
     file: Express.Multer.File,
   ): Promise<IFoodDocument> {
-    const food = await foodRepository.findById(foodId);
-    if (!food) throw new NotFoundError('Food item');
+    const { food, restaurant } = await this.loadFoodWithRestaurant(foodId);
 
-    const restaurant = await restaurantRepository.findById(food.restaurant.toString());
-    if (!restaurant) throw new NotFoundError('Restaurant');
-
-    if (restaurant.owner.toString() !== ownerId) {
+    if (refId(restaurant.owner) !== ownerId) {
       throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
+    }
+
+    if (!file.buffer) {
+      throw new BadRequestError(
+        'Uploaded file has no data. Upload middleware must use memory storage.',
+      );
     }
 
     if (food.imagePublicId) {
       try {
-        await deleteImage(food.imagePublicId);
+        await deleteFile(food.imagePublicId);
       } catch (e) {
         logError('Failed to delete old food image', e);
       }
     }
 
-    const result = await uploadFoodImage(file.path, foodId);
+    const { url, publicId } = extractUpload(await uploadFoodImageToCloud(file.buffer, foodId));
 
     const updated = await foodRepository.update(foodId, {
-      $set: {
-        image: result.secure_url,
-        imagePublicId: result.public_id,
-      },
+      $set: { image: url, imagePublicId: publicId },
     });
-
     if (!updated) throw new NotFoundError('Food item');
 
     return updated;
@@ -141,13 +155,9 @@ export class FoodService {
     ownerId: string,
     isAvailable: boolean,
   ): Promise<IFoodDocument> {
-    const food = await foodRepository.findById(foodId);
-    if (!food) throw new NotFoundError('Food item');
+    const { restaurant } = await this.loadFoodWithRestaurant(foodId);
 
-    const restaurant = await restaurantRepository.findById(food.restaurant.toString());
-    if (!restaurant) throw new NotFoundError('Restaurant');
-
-    if (restaurant.owner.toString() !== ownerId) {
+    if (refId(restaurant.owner) !== ownerId) {
       throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
     }
 
@@ -161,19 +171,29 @@ export class FoodService {
 
   // ─── Delete Food ───────────────────────────────────────────────────────────
   async deleteFood(foodId: string, ownerId: string, userRole: string): Promise<void> {
-    const food = await foodRepository.findById(foodId);
-    if (!food) throw new NotFoundError('Food item');
+    const { restaurant } = await this.loadFoodWithRestaurant(foodId);
 
-    const restaurant = await restaurantRepository.findById(food.restaurant.toString());
-    if (!restaurant) throw new NotFoundError('Restaurant');
-
-    if (restaurant.owner.toString() !== ownerId && userRole !== UserRole.ADMIN) {
+    if (refId(restaurant.owner) !== ownerId && userRole !== UserRole.ADMIN) {
       throw new ForbiddenError(ERROR_MESSAGES.FORBIDDEN);
     }
 
     await foodRepository.softDelete(foodId);
 
     logInfo('Food item deleted', { foodId, ownerId });
+  }
+
+  // ─── Helper: load food and its restaurant ─────────────────────────────────
+  // foodRepository.findById populates `restaurant`, so it may be a document.
+  private async loadFoodWithRestaurant(
+    foodId: string,
+  ): Promise<{ food: IFoodDocument; restaurant: IRestaurantDocument }> {
+    const food = await foodRepository.findById(foodId);
+    if (!food) throw new NotFoundError('Food item');
+
+    const restaurant = await restaurantRepository.findById(refId(food.restaurant));
+    if (!restaurant) throw new NotFoundError('Restaurant');
+
+    return { food, restaurant };
   }
 }
 
