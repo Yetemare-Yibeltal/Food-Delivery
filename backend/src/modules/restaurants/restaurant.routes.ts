@@ -2,52 +2,39 @@ import { Router } from 'express';
 import { restaurantController } from './restaurant.controller';
 import { protect } from '../../shared/middleware/auth.middleware';
 import { authorize } from '../../shared/middleware/rbac.middleware';
-import { uploadMiddleware } from '../../shared/middleware/upload.middleware';
+import { uploadSingle } from '../../shared/middleware/upload.middleware';
 import { generalLimiter } from '../../shared/middleware/rateLimiter';
 import { UserRole } from '@yene/shared';
 
 // ─── Restaurant Router ────────────────────────────────────────────────────────
 const router = Router();
 
-// ─── Public Routes ────────────────────────────────────────────────────────────
-router.get(
-  '/',
-  generalLimiter,
-  restaurantController.getRestaurants,
-);
+// ─── Public Routes (static paths first, before '/:id') ───────────────────────
+router.get('/', generalLimiter, restaurantController.getRestaurants);
 
-router.get(
-  '/featured',
-  generalLimiter,
-  restaurantController.getFeaturedRestaurants,
-);
+router.get('/featured', generalLimiter, restaurantController.getFeaturedRestaurants);
 
-router.get(
-  '/nearby',
-  generalLimiter,
-  restaurantController.getNearbyRestaurants,
-);
+router.get('/nearby', generalLimiter, restaurantController.getNearbyRestaurants);
 
-router.get(
-  '/slug/:slug',
-  generalLimiter,
-  restaurantController.getRestaurantBySlug,
-);
+router.get('/slug/:slug', generalLimiter, restaurantController.getRestaurantBySlug);
 
+// ─── Restaurant Owner: own restaurant (must be before '/:id') ────────────────
 router.get(
-  '/:id',
-  generalLimiter,
-  restaurantController.getRestaurantById,
-);
-
-router.get(
-  '/:id/dashboard',
+  '/my',
   protect,
   authorize(UserRole.RESTAURANT_OWNER, UserRole.ADMIN),
-  restaurantController.getDashboardStats,
+  restaurantController.getMyRestaurant,
 );
 
-// ─── Restaurant Owner Routes ──────────────────────────────────────────────────
+// ─── Admin Routes ─────────────────────────────────────────────────────────────
+router.post(
+  '/admin/verify',
+  protect,
+  authorize(UserRole.ADMIN),
+  restaurantController.verifyRestaurant,
+);
+
+// ─── Create Restaurant ────────────────────────────────────────────────────────
 router.post(
   '/',
   protect,
@@ -55,11 +42,15 @@ router.post(
   restaurantController.createRestaurant,
 );
 
+// ─── Public: Restaurant by ID ─────────────────────────────────────────────────
+router.get('/:id', generalLimiter, restaurantController.getRestaurantById);
+
+// ─── Restaurant Owner Routes ──────────────────────────────────────────────────
 router.get(
-  '/owner/my',
+  '/:id/dashboard',
   protect,
   authorize(UserRole.RESTAURANT_OWNER, UserRole.ADMIN),
-  restaurantController.getMyRestaurant,
+  restaurantController.getDashboardStats,
 );
 
 router.put(
@@ -74,6 +65,13 @@ router.patch(
   protect,
   authorize(UserRole.RESTAURANT_OWNER, UserRole.ADMIN),
   restaurantController.updateWorkingHours,
+);
+
+router.patch(
+  '/:id/settings',
+  protect,
+  authorize(UserRole.RESTAURANT_OWNER, UserRole.ADMIN),
+  restaurantController.updateDeliverySettings,
 );
 
 router.patch(
@@ -101,7 +99,7 @@ router.post(
   '/:id/logo',
   protect,
   authorize(UserRole.RESTAURANT_OWNER, UserRole.ADMIN),
-  uploadMiddleware.single('logo'),
+  uploadSingle('logo'),
   restaurantController.uploadLogo,
 );
 
@@ -109,7 +107,7 @@ router.post(
   '/:id/cover',
   protect,
   authorize(UserRole.RESTAURANT_OWNER, UserRole.ADMIN),
-  uploadMiddleware.single('cover'),
+  uploadSingle('cover'),
   restaurantController.uploadCover,
 );
 
@@ -118,14 +116,6 @@ router.delete(
   protect,
   authorize(UserRole.RESTAURANT_OWNER, UserRole.ADMIN),
   restaurantController.deleteRestaurant,
-);
-
-// ─── Admin Routes ─────────────────────────────────────────────────────────────
-router.post(
-  '/admin/verify',
-  protect,
-  authorize(UserRole.ADMIN),
-  restaurantController.verifyRestaurant,
 );
 
 export default router;
