@@ -1,0 +1,14 @@
+{
+  "name": "yene-delivery",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev:backend": "pnpm --filter @yene/backend dev",
+    "dev:frontend": "pnpm --filter @yene/frontend dev",
+    "build": "turbo run build"
+  },
+  "devDependencies": {
+    "turbo": "^2.0.0",
+    "typescript": "^5.5.3"
+  }
+}
